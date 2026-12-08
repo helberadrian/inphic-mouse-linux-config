@@ -28,7 +28,7 @@ from open_inphic.hid import (  # noqa: E402
 
 from catalog import MouseModel, load_models, model_by_fwid  # noqa: E402
 from i18n import effect_name as translated_effect  # noqa: E402
-from i18n import language, set_language, t  # noqa: E402
+from i18n import choices, language, set_language, t  # noqa: E402
 
 APP_NAME = "INPHIC Mouse Linux Config"
 FLAG_KEYS = (
@@ -191,7 +191,7 @@ def language_box(on_language) -> Gtk.Box:
     label = Gtk.Label(label=t("language"))
     combo = Gtk.ComboBoxText()
     combo.set_tooltip_text(t("language"))
-    for code, name in (("es", "Español"), ("en", "English")):
+    for code, name in choices():
         combo.append(code, name)
     combo.set_active_id(language())
 

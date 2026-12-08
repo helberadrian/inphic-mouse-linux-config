@@ -5,7 +5,7 @@ INPHIC Mouse Linux Config is a GTK 3 window for HS6219-family mice on Linux. It 
 ## Layout
 
 - `configure-mouse` launches the window. `run-tests` runs the suite. `run-tests --hardware` reads the real mouse and writes the same configuration back.
-- `i18n.py` holds every interface string. Spanish (`es`) and English (`en`). Add a language there instead of hardcoding labels.
+- `i18n.py` holds every interface string: `es`, `en`, `pt`, `zh` (Mandarin, simplified), `yue` (Cantonese), and `ja`. Add a language there instead of hardcoding labels. The language combo must use `i18n.choices()`.
 - `catalog.py` and `models/*.json` build the model list. A contributed JSON overrides the generic FWID entry and is listed first.
 - `CONFIGURATION.md` is the terminal command reference. `README.md` is the public setup guide.
 

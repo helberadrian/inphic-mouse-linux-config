@@ -2,7 +2,7 @@
 
 A GTK 3 window for configuring INPHIC mice that speak the HS6219 protocol. It sets the RGB effect, DPI levels, four profiles, report rate, and sleep timers from Linux. The pointer keeps working through the kernel's normal HID driver. This program only opens the configuration interface.
 
-The window is **INPHIC Mouse Linux Config**. Labels are Spanish or English, and the choice is remembered. Click a model on the first screen. The app reads the connected mouse and continues only when the firmware id matches. One **Save** writes the whole configuration, after checking the connection again. A failed check shows a warning and does not write.
+The window is **INPHIC Mouse Linux Config**. Labels are Spanish, English, Portuguese, Mandarin, Cantonese, or Japanese, and the choice is remembered. Chinese and Japanese need a CJK font; the installer adds Noto CJK. Click a model on the first screen. The app reads the connected mouse and continues only when the firmware id matches. One **Save** writes the whole configuration, after checking the connection again. A failed check shows a warning and does not write.
 
 Settings are stored over **2.4G** or the **USB cable**. Bluetooth can see the mouse, but it cannot store lights, DPI, or the report rate. Do not flash firmware from this project.
 

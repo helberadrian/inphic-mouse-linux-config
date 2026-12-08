@@ -428,6 +428,20 @@ class AppCase(unittest.TestCase):
         self.assertEqual(self.notices[-1][0], "INPHIC Mouse Linux Config")
         self.assertIn("元创.赛博", self.notices[-1][1])
 
+    def test_every_language_translates_the_same_labels(self) -> None:
+        import string
+        base = i18n.STRINGS["en"]
+        fields = string.Formatter().parse
+        for code, table in i18n.STRINGS.items():
+            self.assertEqual(set(table), set(base), code)
+            for key, text in table.items():
+                expected = [item[1] for item in fields(base[key]) if item[1]]
+                found = [item[1] for item in fields(text) if item[1]]
+                self.assertEqual(found, expected, f"{code}.{key}")
+        names = [name for _code, name in i18n.choices()]
+        for name in ("Português", "简体中文", "廣東話", "日本語"):
+            self.assertIn(name, names)
+
     def test_english_labels(self) -> None:
         i18n.set_language("en", save=False)
         self.addCleanup(lambda: i18n.set_language("es", save=False))

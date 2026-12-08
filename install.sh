@@ -70,16 +70,16 @@ install_packages() {
     case " $family $ID " in
         *"debian"*|*"ubuntu"*|*"mint"*|*" pop "*|*" linuxmint "*)
             as_root apt-get update
-            as_root apt-get install -y python3 python3-gi gir1.2-gtk-3.0 git ca-certificates
+            as_root apt-get install -y python3 python3-gi gir1.2-gtk-3.0 fonts-noto-cjk git ca-certificates
             ;;
         *"fedora"*|*"rhel"*|*"centos"*|*"rocky"*|*"almalinux"*)
-            as_root dnf install -y python3 python3-gobject gtk3 git ca-certificates
+            as_root dnf install -y python3 python3-gobject gtk3 google-noto-sans-cjk-fonts git ca-certificates
             ;;
         *"suse"*|*"opensuse"*)
-            as_root zypper --non-interactive install python3 python3-gobject gtk3 git ca-certificates
+            as_root zypper --non-interactive install python3 python3-gobject gtk3 noto-sans-cjk-fonts git ca-certificates
             ;;
         *"arch"*|*"manjaro"*)
-            as_root pacman -S --needed --noconfirm python python-gobject gtk3 git ca-certificates
+            as_root pacman -S --needed --noconfirm python python-gobject gtk3 noto-fonts-cjk git ca-certificates
             ;;
         *)
             echo "Install Python 3.10 or newer, PyGObject, and GTK 3, then run this script again." >&2
