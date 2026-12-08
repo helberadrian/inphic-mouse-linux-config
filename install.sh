@@ -42,6 +42,8 @@ fi
 
 root=$(CDPATH= cd -- "$(dirname "$script_path")" && pwd)
 
+bash "$root/packaging/bind-dev-desktop.sh"
+
 if [ -n "$stage_only" ]; then
     bash "$root/packaging/stage.sh" --dest "$stage_only" --prefix /usr
     exit 0

@@ -684,14 +684,29 @@ class App:
         self.draft.active_profile = new
         self.filling = True
         self._show_profile_fields(new)
+        self._select_active_dpi_row(new)
         self.filling = False
         self._mark_dirty()
 
-    def _on_profile_field_changed(self, *_args) -> None:
+    def _on_profile_field_changed(self, widget, *_args) -> None:
         if self.filling or self.draft is None:
             return
         self._store_profile(self.shown_profile)
+        if widget is self.active_slot:
+            self._select_active_dpi_row(self.shown_profile)
         self._mark_dirty()
+
+    def _select_active_dpi_row(self, mode: int) -> None:
+        slot = self.draft.active_slots[mode]
+        for row in self.slots.get_children():
+            if row.slot != slot:
+                continue
+            self.filling = True
+            self.slots.select_row(row)
+            dpi = self.draft.slot_dpi[slot - 1]
+            self.dpi_value.set_active_id("off" if dpi is None else str(dpi))
+            self.filling = False
+            return
 
     def _on_slot_selected(self, _listbox, row) -> None:
         if self.filling or self.draft is None or row is None:
@@ -700,6 +715,13 @@ class App:
         self.filling = True
         self.dpi_value.set_active_id("off" if dpi is None else str(dpi))
         self.filling = False
+        if dpi is None or self.draft.active_slots[self.shown_profile] == row.slot:
+            return
+        self.draft.active_slots[self.shown_profile] = row.slot
+        self.filling = True
+        self._refresh_active_choices(self.shown_profile)
+        self.filling = False
+        self._mark_dirty()
 
     def _on_dpi_changed(self, combo: Gtk.ComboBoxText) -> None:
         if self.filling or self.draft is None:
@@ -709,6 +731,8 @@ class App:
         if row is None or not key:
             return
         self.draft.slot_dpi[row.slot - 1] = None if key == "off" else int(key)
+        if key != "off":
+            self.draft.active_slots[self.shown_profile] = row.slot
         self._refresh_slot_labels()
         self.filling = True
         self._refresh_active_choices(self.shown_profile)

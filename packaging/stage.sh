@@ -48,6 +48,9 @@ exec python3 "\$app_dir/configure-mouse" "\$@"
 EOF
 chmod 755 "$dest/bin/inphic-mouse-linux-config"
 
-sed "s|^Exec=.*|Exec=$prefix/bin/inphic-mouse-linux-config|" \
-    "$root/inphic-mouse-linux.desktop" > "$dest/share/applications/inphic-mouse-linux.desktop"
+# Drop Path= / relative Exec= from the checkout desktop file; the install uses an absolute wrapper.
+sed -e "s|^Exec=.*|Exec=$prefix/bin/inphic-mouse-linux-config|" \
+    -e '/^Path=/d' \
+    -e '/^TryExec=/d' \
+    "$root/inphic-mouse-linux.desktop.in" > "$dest/share/applications/inphic-mouse-linux.desktop"
 cp "$root/packaging/71-inphic-plugdev.rules" "$dest/lib/udev/rules.d/71-inphic-plugdev.rules"
