@@ -1,0 +1,1006 @@
+#!/usr/bin/env python3
+"""INPHIC Mouse Linux Config: choose a model and configure the mouse on Linux."""
+
+from __future__ import annotations
+
+import sys
+import threading
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gdk, GLib, Gtk
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "open-inphic-driver"))
+
+from open_inphic.hid import (  # noqa: E402
+    CONNECTION_LABELS,
+    DeviceError,
+    RATES,
+    WIRELESS_DEEP_SLEEP_MINUTES,
+    WIRELESS_SLEEP_SECONDS,
+    firmware_version,
+    open_mouse,
+)
+
+from catalog import MouseModel, load_models, model_by_fwid  # noqa: E402
+from i18n import effect_name as translated_effect  # noqa: E402
+from i18n import language, set_language, t  # noqa: E402
+
+APP_NAME = "INPHIC Mouse Linux Config"
+FLAG_KEYS = (
+    "ultra_low_delay",
+    "ultra_low_power",
+    "ripple_control",
+    "move_wake_up",
+    "line_correct",
+)
+
+
+class ConnectionProblem(Exception):
+    """The mouse could not be read, so nothing should be written."""
+
+
+@dataclass
+class Draft:
+    effect: int
+    brightness: int
+    speed: int
+    direction: int
+    slot_dpi: list[int | None]
+    active_slots: list[int]
+    wireless: list[int]
+    usb: list[int]
+    active_profile: int
+    sleep: int
+    deep: int
+    lift: int
+    bt_sleep: int
+    bt_deep: int
+    flags: dict[str, bool] = field(default_factory=dict)
+
+    @classmethod
+    def from_state(cls, state) -> Draft:
+        settings = state.settings
+        table = state.dpi_table or {}
+        slots: list[int | None] = []
+        for code in state.dpi_codes:
+            slots.append(None if code == 0xFF else table.get(code))
+        advance = settings.advance
+        return cls(
+            effect=settings.led.mode,
+            brightness=min(settings.led.brightness, 3),
+            speed=min(settings.led.speed, 3),
+            direction=settings.led.direction if settings.led.direction in (0, 1) else 0,
+            slot_dpi=slots,
+            active_slots=[level + 1 for level in settings.levels],
+            wireless=[RATES[code] for code in settings.wireless_rates],
+            usb=[RATES[code] for code in settings.usb_rates],
+            active_profile=settings.mode,
+            sleep=advance.wireless_sleep,
+            deep=advance.wireless_deep,
+            lift=advance.lift,
+            bt_sleep=advance.bluetooth_sleep,
+            bt_deep=advance.bluetooth_deep,
+            flags={key: bool(getattr(advance, key)) for key in FLAG_KEYS},
+        )
+
+
+def link_name(connection: str) -> str:
+    if connection == "2.4g":
+        return "2.4G"
+    if connection == "usb":
+        return t("link_usb")
+    if connection == "bluetooth":
+        return t("link_bluetooth")
+    return CONNECTION_LABELS.get(connection, connection)
+
+
+def _duration(seconds: int) -> str:
+    if seconds < 60:
+        return t("seconds", n=seconds)
+    if seconds == 60:
+        return t("one_minute")
+    return t("minutes", n=seconds // 60)
+
+
+def explain(exc: BaseException) -> str:
+    if isinstance(exc, ConnectionProblem):
+        return str(exc)
+    text = str(exc)
+    if isinstance(exc, PermissionError) or "Permission" in text or "无权" in text:
+        return t("err_permission")
+    if "未找到" in text or "No encuentro" in text or "was not found" in text:
+        return t("err_missing")
+    if "离线" in text or "唤醒" in text or "asleep" in text:
+        return t("err_asleep")
+    if "DPI 表没有" in text or "not in the sensor" in text:
+        return t("err_dpi")
+    if "未启用" in text or "level is disabled" in text:
+        return t("err_disabled")
+    if "写入失败" in text or "did not confirm" in text:
+        return t("err_write")
+    return t("err_generic", detail=text)
+
+
+def connection_failure(exc: BaseException) -> bool:
+    if isinstance(exc, ConnectionProblem):
+        return True
+    text = str(exc)
+    return isinstance(exc, PermissionError) or any(
+        token in text for token in ("Permission", "无权", "未找到", "No encuentro", "离线", "唤醒")
+    )
+
+
+@contextmanager
+def connect():
+    """Prefer the 2.4G receiver, then a USB cable. Bluetooth cannot store settings."""
+    last: DeviceError | None = None
+    opened = None
+    for connection in ("2.4g", "usb"):
+        candidate = open_mouse(connection=connection)
+        try:
+            mouse = candidate.__enter__()
+        except DeviceError as exc:
+            if "无权" in str(exc):
+                raise
+            last = exc
+            continue
+        opened = candidate
+        break
+    else:
+        raise last or DeviceError(t("err_neither"))
+    assert opened is not None
+    try:
+        yield mouse
+    except Exception:
+        opened.__exit__(*sys.exc_info())
+        raise
+    else:
+        opened.__exit__(None, None, None)
+
+
+def read_online(mouse):
+    state = mouse.state()
+    if not state.online or state.settings is None:
+        raise ConnectionProblem(t("err_receiver"))
+    return state
+
+
+def effect_name(mode: int, model: MouseModel | None = None) -> str:
+    known = translated_effect(mode)
+    generic = t("effect_n", n=mode)
+    if known != generic:
+        return known
+    if model is not None:
+        return dict(model.effects).get(mode, generic)
+    return generic
+
+
+def title(text: str) -> Gtk.Label:
+    label = Gtk.Label(xalign=0)
+    label.set_markup(f'<span weight="bold" size="x-large">{GLib.markup_escape_text(text)}</span>')
+    return label
+
+
+def language_box(on_language) -> Gtk.Box:
+    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+    label = Gtk.Label(label=t("language"))
+    combo = Gtk.ComboBoxText()
+    combo.set_tooltip_text(t("language"))
+    for code, name in (("es", "Español"), ("en", "English")):
+        combo.append(code, name)
+    combo.set_active_id(language())
+
+    def changed(widget) -> None:
+        code = widget.get_active_id()
+        if not code or code == language():
+            return
+
+        def apply() -> bool:
+            accepted = on_language(code) if on_language is not None else None
+            if on_language is not None and accepted is False and widget.get_parent() is not None:
+                widget.set_active_id(language())
+            elif on_language is None:
+                set_language(code, save=False)
+            return False
+
+        GLib.idle_add(apply)
+
+    combo.connect("changed", changed)
+    box.pack_start(label, False, False, 0)
+    box.pack_start(combo, False, False, 0)
+    return box
+
+
+def sentence(text: str) -> Gtk.Label:
+    label = Gtk.Label(label=text, xalign=0)
+    label.set_line_wrap(True)
+    label.set_max_width_chars(52)
+    label.get_style_context().add_class("dim-label")
+    return label
+
+
+class App:
+    def __init__(self, load: bool = True, model: MouseModel | None = None, on_models=None, on_language=None) -> None:
+        self.state = None
+        self.draft: Draft | None = None
+        self.busy = False
+        self.filling = False
+        self.dirty = False
+        self.shown_profile = 0
+        self.model = model or model_by_fwid(0x00710139)
+        self.on_models = on_models
+        self.on_language = on_language
+        self._warned_mismatch = False
+        self._dialog_open = False
+
+        self.window = Gtk.Window(title=APP_NAME)
+        self.window.set_icon_name("input-mouse")
+        self.window.set_resizable(True)
+        self.window.set_decorated(True)
+        self.window.set_position(Gtk.WindowPosition.CENTER)
+        self.window.connect("delete-event", self._quit)
+        self._fit_to_screen()
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.window.add(root)
+
+        intro = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        intro.set_margin_top(12)
+        intro.set_margin_bottom(6)
+        intro.set_margin_start(12)
+        intro.set_margin_end(12)
+        heading = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        heading.pack_start(title(t("configuring")), True, True, 0)
+        refresh = Gtk.Button.new_from_icon_name("view-refresh-symbolic", Gtk.IconSize.BUTTON)
+        refresh.set_tooltip_text(t("refresh"))
+        refresh.set_relief(Gtk.ReliefStyle.NONE)
+        refresh.connect("clicked", lambda *_: self.reload(confirm=True))
+        heading.pack_end(refresh, False, False, 0)
+        models_button = Gtk.Button(label=t("models"))
+        models_button.connect("clicked", self._back_to_models)
+        heading.pack_end(models_button, False, False, 0)
+        heading.pack_end(language_box(on_language), False, False, 0)
+        intro.pack_start(heading, False, False, 0)
+        self.model_label = title(self.model.name)
+        intro.pack_start(self.model_label, False, False, 0)
+        self.connection = Gtk.Label(label=t("searching"), xalign=0)
+        self.connection.get_style_context().add_class("dim-label")
+        intro.pack_start(self.connection, False, False, 0)
+        self.summary = sentence(t("connect_hint"))
+        intro.pack_start(self.summary, False, False, 0)
+        root.pack_start(intro, False, False, 0)
+
+        notebook = Gtk.Notebook()
+        notebook.set_margin_start(8)
+        notebook.set_margin_end(8)
+        notebook.set_vexpand(True)
+        notebook.append_page(self._lights_page(), Gtk.Label(label=t("lights_tab")))
+        notebook.append_page(self._dpi_page(), Gtk.Label(label=t("dpi_tab")))
+        notebook.append_page(self._rate_page(), Gtk.Label(label=t("profiles_tab")))
+        notebook.append_page(self._sleep_page(), Gtk.Label(label=t("sleep_tab")))
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_propagate_natural_height(False)
+        scroll.set_min_content_height(180)
+        scroll.set_shadow_type(Gtk.ShadowType.NONE)
+        scroll.add(notebook)
+        root.pack_start(scroll, True, True, 0)
+
+        self.status = sentence(t("open_hint"))
+        self.status.set_margin_top(8)
+        self.status.set_margin_start(12)
+        self.status.set_margin_end(12)
+        root.pack_start(self.status, False, False, 0)
+
+        bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        bar.set_margin_top(8)
+        bar.set_margin_bottom(12)
+        bar.set_margin_start(12)
+        bar.set_margin_end(12)
+        self.save_button = Gtk.Button(label=t("save"))
+        self.save_button.get_style_context().add_class("suggested-action")
+        self.save_button.set_hexpand(True)
+        self.save_button.connect("clicked", self._save_all)
+        bar.pack_start(self.save_button, True, True, 0)
+        root.pack_start(bar, False, False, 0)
+
+        self.content = root
+        self.window.show_all()
+        self._fit_to_screen()
+        if load:
+            GLib.idle_add(self.reload)
+
+    def _quit(self, *_args) -> bool:
+        if self._dialog_open:
+            return True
+        if Gtk.main_level():
+            Gtk.main_quit()
+        return False
+
+    def _fit_to_screen(self) -> None:
+        display = Gdk.Display.get_default()
+        if display is None:
+            self.window.set_default_size(520, 560)
+            return
+        monitor = display.get_primary_monitor() or display.get_monitor(0)
+        if monitor is None:
+            self.window.set_default_size(520, 560)
+            return
+        area = monitor.get_workarea()
+        width = min(540, max(420, area.width - 64))
+        height = min(620, max(420, area.height - 80))
+        self.window.set_default_size(width, height)
+        self.window.set_size_request(380, 320)
+
+    def _page(self) -> Gtk.Box:
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        page.set_margin_top(14)
+        page.set_margin_bottom(12)
+        page.set_margin_start(12)
+        page.set_margin_end(12)
+        return page
+
+    def _heading(self, text: str) -> Gtk.Label:
+        label = Gtk.Label(xalign=0)
+        label.set_markup(f'<span weight="bold">{GLib.markup_escape_text(text)}</span>')
+        label.set_size_request(168, -1)
+        return label
+
+    def _row(self, page: Gtk.Box, caption: str, widget: Gtk.Widget) -> None:
+        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        widget.set_hexpand(True)
+        box.pack_start(self._heading(caption), False, False, 0)
+        box.pack_start(widget, True, True, 0)
+        page.pack_start(box, False, False, 0)
+
+    def _combo(self, options: list[tuple[str, str]]) -> Gtk.ComboBoxText:
+        combo = Gtk.ComboBoxText()
+        for key, label in options:
+            combo.append(key, label)
+        return combo
+
+    def _lights_page(self) -> Gtk.Box:
+        page = self._page()
+        page.pack_start(title(t("lighting")), False, False, 0)
+        page.pack_start(sentence(t("lighting_note")), False, False, 0)
+        self.effect = self._combo([(str(number), effect_name(number, self.model)) for number, _name in self.model.effects])
+        self.brightness = self._combo([(str(i), t(f"brightness_{i}")) for i in range(4)])
+        self.speed = self._combo([(str(i), t(f"speed_{i}")) for i in range(4)])
+        self.direction = self._combo([(str(i), t(f"direction_{i}")) for i in range(2)])
+        for combo in (self.effect, self.brightness, self.speed, self.direction):
+            combo.connect("changed", self._mark_dirty)
+        self._row(page, t("effect"), self.effect)
+        self._row(page, t("brightness"), self.brightness)
+        self._row(page, t("speed"), self.speed)
+        self._row(page, t("direction"), self.direction)
+        return page
+
+    def _dpi_page(self) -> Gtk.Box:
+        page = self._page()
+        page.pack_start(title(t("dpi_levels")), False, False, 0)
+        page.pack_start(sentence(t("dpi_note")), False, False, 0)
+        self.slots = Gtk.ListBox()
+        self.slots.set_selection_mode(Gtk.SelectionMode.BROWSE)
+        self.slots.connect("row-selected", self._on_slot_selected)
+        frame = Gtk.Frame()
+        frame.add(self.slots)
+        page.pack_start(frame, True, True, 0)
+        self.dpi_value = Gtk.ComboBoxText()
+        self.dpi_value.connect("changed", self._on_dpi_changed)
+        self._row(page, t("value"), self.dpi_value)
+        return page
+
+    def _rate_page(self) -> Gtk.Box:
+        page = self._page()
+        page.pack_start(title(t("profiles_title")), False, False, 0)
+        page.pack_start(sentence(t("profiles_note")), False, False, 0)
+        self.profile = self._combo([(str(n), t("profile", n=n)) for n in range(1, 5)])
+        self.profile.connect("changed", self._on_profile_changed)
+        self.active_slot = Gtk.ComboBoxText()
+        self.active_slot.connect("changed", self._on_profile_field_changed)
+        self.wireless_rate = self._combo([(str(hz), f"{hz} Hz") for hz in RATES])
+        self.usb_rate = self._combo([(str(hz), f"{hz} Hz") for hz in RATES])
+        self.wireless_rate.connect("changed", self._on_profile_field_changed)
+        self.usb_rate.connect("changed", self._on_profile_field_changed)
+        self._row(page, t("active_profile"), self.profile)
+        self._row(page, t("active_level"), self.active_slot)
+        self._row(page, t("rate_wireless"), self.wireless_rate)
+        self._row(page, t("rate_usb"), self.usb_rate)
+        return page
+
+    def _sleep_page(self) -> Gtk.Box:
+        page = self._page()
+        page.pack_start(title(t("sleep")), False, False, 0)
+        page.pack_start(sentence(t("sleep_note")), False, False, 0)
+        self.sleep = self._combo(
+            [(str(i), _duration(seconds)) for i, seconds in enumerate(WIRELESS_SLEEP_SECONDS)]
+        )
+        self.deep_sleep = self._combo(
+            [(str(i), t("minutes", n=minutes)) for i, minutes in enumerate(WIRELESS_DEEP_SLEEP_MINUTES)]
+        )
+        self.lift = self._combo([(str(i), f"{i + 1} mm") for i in range(4)])
+        for combo in (self.sleep, self.deep_sleep, self.lift):
+            combo.connect("changed", self._mark_dirty)
+        self._row(page, t("sleep"), self.sleep)
+        self._row(page, t("deep_sleep"), self.deep_sleep)
+        self._row(page, t("lift"), self.lift)
+
+        page.pack_start(title(t("options")), False, False, 4)
+        self.flags: dict[str, Gtk.CheckButton] = {}
+        for key in FLAG_KEYS:
+            check = Gtk.CheckButton(label=t(f"flag_{key}"))
+            check.connect("toggled", self._mark_dirty)
+            self.flags[key] = check
+            page.pack_start(check, False, False, 0)
+
+        page.pack_start(title(t("bluetooth")), False, False, 4)
+        page.pack_start(sentence(t("bluetooth_note")), False, False, 0)
+        self.bt_sleep = self._combo([(str(i), t("code", n=i)) for i in range(8)])
+        self.bt_deep = self._combo([(str(i), t("code", n=i)) for i in range(8)])
+        self.bt_sleep.connect("changed", self._mark_dirty)
+        self.bt_deep.connect("changed", self._mark_dirty)
+        self._row(page, t("sleep"), self.bt_sleep)
+        self._row(page, t("deep_sleep"), self.bt_deep)
+        return page
+
+    def reload(self, *_args, confirm: bool = False) -> None:
+        if confirm and self.dirty:
+            if not self._confirm(t("discard_changes")):
+                return
+        self._work(read_online, self._show_state, t("checking"), warn=True)
+
+    def _save_all(self, *_args) -> None:
+        if self.draft is None or self.state is None or self.state.settings is None:
+            self._aviso(t("not_read"), t("no_connection"))
+            return
+        try:
+            self._capture()
+        except ConnectionProblem as exc:
+            self._aviso(str(exc), t("check_settings"))
+            return
+        problem = self._validate()
+        if problem:
+            self._aviso(problem, t("check_settings"))
+            return
+        if (
+            self.draft.flags["ultra_low_power"]
+            and not self.state.settings.advance.ultra_low_power
+            and not self._confirm(t("low_power_confirm"))
+        ):
+            return
+        self._work(self._apply, self._saved, t("checking"), warn=True)
+
+    def _apply(self, mouse):
+        state = read_online(mouse)
+        GLib.idle_add(self._set_status, t("saving"))
+        draft = self.draft
+        table = state.dpi_table or {}
+        for index, dpi in enumerate(draft.slot_dpi):
+            code = state.dpi_codes[index]
+            current = None if code == 0xFF else table.get(code)
+            if dpi is not None and current != dpi:
+                mouse.set_dpi(dpi, index + 1)
+        for mode, slot in enumerate(draft.active_slots):
+            mouse.set_slot(slot, mode)
+        for index, dpi in enumerate(draft.slot_dpi):
+            if dpi is None:
+                mouse.disable_slot(index + 1)
+        for mode, hz in enumerate(draft.wireless):
+            mouse.set_rate(hz, mode)
+        for mode, hz in enumerate(draft.usb):
+            mouse.set_usb_rate(hz, mode)
+        mouse.set_mode(draft.active_profile)
+        mouse.set_led(
+            mode=draft.effect,
+            brightness=draft.brightness,
+            speed=draft.speed,
+            direction=draft.direction,
+        )
+        mouse.set_advance(
+            wireless_sleep=draft.sleep,
+            wireless_deep=draft.deep,
+            lift=draft.lift,
+            bluetooth_sleep=draft.bt_sleep,
+            bluetooth_deep=draft.bt_deep,
+            **draft.flags,
+        )
+        return read_online(mouse)
+
+    def _work(self, action, done, message: str, warn: bool = False) -> None:
+        if self.busy:
+            return
+        self.busy = True
+        self.content.set_sensitive(False)
+        self.status.set_text(message)
+
+        def run() -> None:
+            try:
+                with connect() as mouse:
+                    result = action(mouse)
+            except Exception as exc:  # noqa: BLE001 - shown to the user
+                GLib.idle_add(self._finish, None, exc, None, warn)
+                return
+            GLib.idle_add(self._finish, result, None, done, warn)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _finish(self, result, exc, done, warn: bool) -> bool:
+        self.busy = False
+        self.content.set_sensitive(True)
+        if exc is not None:
+            message = explain(exc)
+            self.status.set_text(message)
+            if connection_failure(exc):
+                self.connection.set_text(t("no_connection"))
+            if warn:
+                title_text = t("no_connection") if connection_failure(exc) else t("not_saved")
+                self._aviso(message, title_text)
+            return False
+        done(result)
+        return False
+
+    def _set_status(self, text: str) -> bool:
+        self.status.set_text(text)
+        return False
+
+    def _select(self, combo: Gtk.ComboBoxText, key: str) -> None:
+        if combo.get_active_id() != key:
+            combo.set_active_id(key)
+
+    def _show_state(self, state) -> None:
+        self.state = state
+        self.draft = Draft.from_state(state)
+        self.shown_profile = self.draft.active_profile
+        link = link_name(state.connection)
+        model = state.model or "INPHIC"
+        if state.battery is None:
+            battery = t("battery_unknown")
+        elif state.charging:
+            battery = t("battery_charging", value=state.battery)
+        else:
+            battery = t("battery_value", value=state.battery)
+        version = firmware_version(state.mouse_fwid, state.firmware) if state.firmware is not None else ""
+        self._show_configured_model(state, link, model)
+        settings = state.settings
+        mode = settings.mode
+        slot = settings.levels[mode] + 1
+        dpi = state.slots.get(slot)
+        self.summary.set_text(t(
+            "summary",
+            battery=battery,
+            version=version,
+            profile=mode + 1,
+            dpi=dpi if dpi else t("dpi_missing"),
+            effect=effect_name(settings.led.mode, self.model).lower(),
+            wireless=RATES[settings.wireless_rates[mode]],
+            usb=RATES[settings.usb_rates[mode]],
+        ))
+
+        self.filling = True
+        known = {number for number, _ in self.model.effects}
+        if self.draft.effect not in known:
+            self.effect.append(str(self.draft.effect), effect_name(self.draft.effect, self.model))
+        self._select(self.effect, str(self.draft.effect))
+        self._select(self.brightness, str(self.draft.brightness))
+        self._select(self.speed, str(self.draft.speed))
+        self._select(self.direction, str(self.draft.direction))
+        self._fill_dpi_choices(state)
+        self._fill_slot_rows()
+        self._select(self.profile, str(self.shown_profile + 1))
+        self._show_profile_fields(self.shown_profile)
+        self._select(self.sleep, str(self.draft.sleep))
+        self._select(self.deep_sleep, str(self.draft.deep))
+        self._select(self.lift, str(self.draft.lift))
+        self._select(self.bt_sleep, str(self.draft.bt_sleep))
+        self._select(self.bt_deep, str(self.draft.bt_deep))
+        for key, check in self.flags.items():
+            check.set_active(self.draft.flags[key])
+        self.filling = False
+        self.dirty = False
+        self.status.set_text(t("checked"))
+
+    def _fill_dpi_choices(self, state) -> None:
+        values = sorted({dpi for code, dpi in (state.dpi_table or {}).items() if code != 0xFF})
+        self.dpi_value.remove_all()
+        self.dpi_value.append("off", t("off"))
+        for dpi in values:
+            self.dpi_value.append(str(dpi), str(dpi))
+
+    def _fill_slot_rows(self) -> None:
+        selected = self.draft.active_slots[self.shown_profile]
+        for child in self.slots.get_children():
+            self.slots.remove(child)
+        active_row = None
+        for slot, dpi in enumerate(self.draft.slot_dpi, 1):
+            row = Gtk.ListBoxRow()
+            row.slot = slot
+            label = Gtk.Label(xalign=0)
+            label.set_margin_top(6)
+            label.set_margin_bottom(6)
+            label.set_margin_start(10)
+            label.set_margin_end(10)
+            row.add(label)
+            self.slots.add(row)
+            if slot == selected:
+                active_row = row
+        self.slots.show_all()
+        self._refresh_slot_labels()
+        if active_row is None and self.slots.get_children():
+            active_row = self.slots.get_children()[0]
+        if active_row is not None:
+            self.slots.select_row(active_row)
+            dpi = self.draft.slot_dpi[active_row.slot - 1]
+            self.dpi_value.set_active_id("off" if dpi is None else str(dpi))
+
+    def _refresh_slot_labels(self) -> None:
+        for row in self.slots.get_children():
+            dpi = self.draft.slot_dpi[row.slot - 1]
+            text = t("level_off", slot=row.slot) if dpi is None else t("level_dpi", slot=row.slot, dpi=dpi)
+            row.get_child().set_text(text)
+
+    def _show_profile_fields(self, mode: int) -> None:
+        self._select(self.wireless_rate, str(self.draft.wireless[mode]))
+        self._select(self.usb_rate, str(self.draft.usb[mode]))
+        self._refresh_active_choices(mode)
+
+    def _refresh_active_choices(self, mode: int) -> None:
+        current = self.draft.active_slots[mode]
+        enabled = [slot for slot, dpi in enumerate(self.draft.slot_dpi, 1) if dpi is not None]
+        if current not in enabled and enabled:
+            current = enabled[0]
+            self.draft.active_slots[mode] = current
+        self.active_slot.remove_all()
+        for slot in enabled:
+            dpi = self.draft.slot_dpi[slot - 1]
+            self.active_slot.append(str(slot), t("level_dpi", slot=slot, dpi=dpi))
+        if enabled:
+            self.active_slot.set_active_id(str(current))
+
+    def _store_profile(self, mode: int) -> None:
+        wireless = self.wireless_rate.get_active_id()
+        usb = self.usb_rate.get_active_id()
+        slot = self.active_slot.get_active_id()
+        if wireless:
+            self.draft.wireless[mode] = int(wireless)
+        if usb:
+            self.draft.usb[mode] = int(usb)
+        if slot:
+            self.draft.active_slots[mode] = int(slot)
+
+    def _on_profile_changed(self, combo: Gtk.ComboBoxText) -> None:
+        if self.filling or self.draft is None:
+            return
+        key = combo.get_active_id()
+        if not key:
+            return
+        new = int(key) - 1
+        self._store_profile(self.shown_profile)
+        self.shown_profile = new
+        self.draft.active_profile = new
+        self.filling = True
+        self._show_profile_fields(new)
+        self.filling = False
+        self._mark_dirty()
+
+    def _on_profile_field_changed(self, *_args) -> None:
+        if self.filling or self.draft is None:
+            return
+        self._store_profile(self.shown_profile)
+        self._mark_dirty()
+
+    def _on_slot_selected(self, _listbox, row) -> None:
+        if self.filling or self.draft is None or row is None:
+            return
+        dpi = self.draft.slot_dpi[row.slot - 1]
+        self.filling = True
+        self.dpi_value.set_active_id("off" if dpi is None else str(dpi))
+        self.filling = False
+
+    def _on_dpi_changed(self, combo: Gtk.ComboBoxText) -> None:
+        if self.filling or self.draft is None:
+            return
+        row = self.slots.get_selected_row()
+        key = combo.get_active_id()
+        if row is None or not key:
+            return
+        self.draft.slot_dpi[row.slot - 1] = None if key == "off" else int(key)
+        self._refresh_slot_labels()
+        self.filling = True
+        self._refresh_active_choices(self.shown_profile)
+        self.filling = False
+        self._mark_dirty()
+
+    def _capture(self) -> None:
+        draft = self.draft
+
+        def chosen(combo: Gtk.ComboBoxText, label: str) -> int:
+            key = combo.get_active_id()
+            if key is None:
+                raise ConnectionProblem(t("missing_choice", label=label))
+            return int(key)
+
+        draft.effect = chosen(self.effect, t("label_effect"))
+        draft.brightness = chosen(self.brightness, t("label_brightness"))
+        draft.speed = chosen(self.speed, t("label_speed"))
+        draft.direction = chosen(self.direction, t("label_direction"))
+        draft.sleep = chosen(self.sleep, t("label_sleep"))
+        draft.deep = chosen(self.deep_sleep, t("label_deep"))
+        draft.lift = chosen(self.lift, t("label_lift"))
+        draft.bt_sleep = chosen(self.bt_sleep, t("label_bt_sleep"))
+        draft.bt_deep = chosen(self.bt_deep, t("label_bt_deep"))
+        draft.flags = {key: check.get_active() for key, check in self.flags.items()}
+        draft.active_profile = self.shown_profile
+        self._store_profile(self.shown_profile)
+        row = self.slots.get_selected_row()
+        key = self.dpi_value.get_active_id()
+        if row is not None and key:
+            draft.slot_dpi[row.slot - 1] = None if key == "off" else int(key)
+
+    def _validate(self) -> str | None:
+        draft = self.draft
+        enabled = [slot for slot, dpi in enumerate(draft.slot_dpi, 1) if dpi is not None]
+        if not enabled:
+            return t("need_one_dpi")
+        for mode, slot in enumerate(draft.active_slots):
+            if draft.slot_dpi[slot - 1] is None:
+                return t("profile_disabled_dpi", profile=mode + 1)
+        return None
+
+    def _mark_dirty(self, *_args) -> None:
+        if self.filling:
+            return
+        self.dirty = True
+        self.status.set_text(t("unsaved"))
+
+    def _saved(self, state) -> None:
+        self._show_state(state)
+        self.status.set_text(t("saved"))
+
+    def _aviso(self, text: str, title_text: str) -> None:
+        run_dialog(self, self.window, text, title_text, Gtk.ButtonsType.OK)
+
+    def _confirm(self, text: str) -> bool:
+        response = run_dialog(self, self.window, text, APP_NAME, Gtk.ButtonsType.OK_CANCEL)
+        return response == Gtk.ResponseType.OK
+
+
+    def _show_configured_model(self, state, link: str, detected: str) -> None:
+        self.model_label.set_markup(
+            f'<span weight="bold" size="x-large">{GLib.markup_escape_text(self.model.name)}</span>'
+        )
+        chosen = self.model.fwid
+        connected = state.mouse_fwid
+        if chosen and connected and chosen != connected:
+            self.connection.set_text(t("connected", detected=detected, link=link, name=self.model.name))
+            if not self._warned_mismatch:
+                self._warned_mismatch = True
+                self._aviso(t("mismatch_open", detected=detected, name=self.model.name), APP_NAME)
+            return
+        self.connection.set_text(t("model_link", name=self.model.name, link=link))
+
+    def _back_to_models(self, *_args) -> None:
+        if self.dirty and not self._confirm(t("discard_changes")):
+            return
+        self.window.hide()
+        if self.on_models is not None:
+            self.on_models()
+
+
+def run_dialog(owner, parent, text: str, title_text: str, buttons) -> int:
+    """Show a warning without letting it close the window behind it."""
+    dialog = Gtk.MessageDialog(
+        transient_for=parent,
+        modal=True,
+        destroy_with_parent=False,
+        message_type=Gtk.MessageType.WARNING,
+        buttons=buttons,
+        text="Aviso",
+    )
+    dialog.set_title(title_text)
+    for child in dialog.get_message_area().get_children():
+        if isinstance(child, Gtk.Label):
+            child.set_text(text)
+            child.set_line_wrap(True)
+            child.set_max_width_chars(48)
+    owner._dialog_open = True
+    try:
+        response = dialog.run()
+    finally:
+        owner._dialog_open = False
+        dialog.destroy()
+    return response
+
+
+class Chooser:
+    def __init__(self, models: list[MouseModel], on_choose, probe=None, on_language=None) -> None:
+        self.models = models
+        self.on_choose = on_choose
+        self.probe = probe
+        self.busy = False
+        self._dialog_open = False
+        self.window = Gtk.Window(title=APP_NAME)
+        self.window.set_default_size(460, 520)
+        self.window.set_icon_name("input-mouse")
+        self.window.set_position(Gtk.WindowPosition.CENTER)
+        self.window.set_resizable(True)
+        self.window.connect("delete-event", self._on_delete)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        root.set_margin_top(16)
+        root.set_margin_bottom(16)
+        root.set_margin_start(16)
+        root.set_margin_end(16)
+        self.window.add(root)
+        heading = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        heading.pack_start(title(t("choose_model")), True, True, 0)
+        heading.pack_end(language_box(on_language), False, False, 0)
+        root.pack_start(heading, False, False, 0)
+        root.pack_start(sentence(t("choose_note")), False, False, 0)
+        self.search = Gtk.SearchEntry()
+        self.search.set_placeholder_text(t("search"))
+        self.search.connect("search-changed", lambda *_: self._refill())
+        self.search.connect("changed", lambda *_: self._refill())
+        root.pack_start(self.search, False, False, 0)
+        self.list = Gtk.ListBox()
+        self.list.set_selection_mode(Gtk.SelectionMode.BROWSE)
+        self.list.set_activate_on_single_click(True)
+        self.list.connect("row-activated", lambda *_: self._choose())
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_vexpand(True)
+        scroll.add(self.list)
+        root.pack_start(scroll, True, True, 0)
+        self.status = sentence(t("choose_status"))
+        root.pack_start(self.status, False, False, 0)
+        self._refill()
+        self.window.show_all()
+
+    def _on_delete(self, *_args) -> bool:
+        if self._dialog_open:
+            return True
+        if Gtk.main_level():
+            Gtk.main_quit()
+        return False
+
+    def _aviso(self, text: str) -> None:
+        run_dialog(self, self.window, text, APP_NAME, Gtk.ButtonsType.OK)
+
+    def _visible_models(self) -> list[MouseModel]:
+        query = self.search.get_text().strip()
+        if not query:
+            return self.models
+        return [model for model in self.models if model.matches(query)]
+
+    def _refill(self) -> None:
+        selected = self.selected()
+        for child in self.list.get_children():
+            self.list.remove(child)
+        first = None
+        keep = None
+        for model in self._visible_models():
+            row = Gtk.ListBoxRow()
+            row.model = model
+            label = Gtk.Label(label=model.list_text, xalign=0)
+            label.set_margin_top(6)
+            label.set_margin_bottom(6)
+            label.set_margin_start(10)
+            label.set_margin_end(10)
+            row.add(label)
+            self.list.add(row)
+            if first is None:
+                first = row
+            if selected is not None and model.fwid == selected.fwid:
+                keep = row
+        self.list.show_all()
+        if keep is not None:
+            self.list.select_row(keep)
+        elif first is not None:
+            self.list.select_row(first)
+
+    def selected(self) -> MouseModel | None:
+        row = self.list.get_selected_row()
+        return None if row is None else row.model
+
+    def _choose(self) -> None:
+        model = self.selected()
+        if model is None or self.busy:
+            return
+        if self.probe is None:
+            self.on_choose(model)
+            return
+        self.busy = True
+        self.list.set_sensitive(False)
+        self.status.set_text(t("probing"))
+
+        def run() -> None:
+            try:
+                state = self.probe()
+            except Exception as exc:  # noqa: BLE001 - shown on the model menu
+                GLib.idle_add(self._checked, model, None, exc)
+                return
+            GLib.idle_add(self._checked, model, state, None)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _checked(self, model: MouseModel, state, exc) -> bool:
+        self.busy = False
+        self.list.set_sensitive(True)
+        if not self.window.get_visible():
+            return False
+        if exc is not None:
+            message = explain(exc)
+            self.status.set_text(message)
+            self._aviso(message)
+            return False
+        detected = state.model or "INPHIC"
+        mismatch = bool(state.mouse_fwid and model.fwid and state.mouse_fwid != model.fwid)
+        if mismatch:
+            self.status.set_text(t("chosen_status", detected=detected, name=model.name))
+            self._aviso(t("mismatch", detected=detected, name=model.name))
+            return False
+        self.on_choose(model)
+        return False
+
+
+def read_connected():
+    with connect() as mouse:
+        return read_online(mouse)
+
+
+def main() -> int:
+    models = load_models()
+    holder: dict[str, App | Chooser | None] = {"app": None, "chooser": None}
+
+    def show_models() -> None:
+        holder["chooser"].window.show_all()
+
+    def open_model(model: MouseModel) -> None:
+        current = holder["app"]
+        if current is not None:
+            current.window.destroy()
+        try:
+            app = App(load=True, model=model, on_models=show_models, on_language=change_language)
+        except Exception as exc:  # noqa: BLE001 - keep the model menu open
+            holder["chooser"].window.show_all()
+            holder["chooser"]._aviso(explain(exc))
+            return
+        holder["app"] = app
+        holder["chooser"].window.hide()
+
+    def change_language(code: str) -> bool:
+        app = holder["app"]
+        chooser = holder["chooser"]
+        if isinstance(app, App) and app.window.get_visible() and app.dirty:
+            if not app._confirm(t("discard_changes")):
+                return False
+        set_language(code)
+        query = chooser.search.get_text() if isinstance(chooser, Chooser) else ""
+        menu_visible = chooser.window.get_visible() if isinstance(chooser, Chooser) else True
+        app_visible = isinstance(app, App) and app.window.get_visible()
+        model = app.model if isinstance(app, App) else None
+        if isinstance(chooser, Chooser):
+            chooser.window.destroy()
+        if isinstance(app, App):
+            app.window.destroy()
+            holder["app"] = None
+        holder["chooser"] = Chooser(models, open_model, probe=read_connected, on_language=change_language)
+        holder["chooser"].search.set_text(query)
+        if menu_visible:
+            holder["chooser"].window.show_all()
+        else:
+            holder["chooser"].window.hide()
+        if app_visible and model is not None:
+            open_model(model)
+        return True
+
+    holder["chooser"] = Chooser(models, open_model, probe=read_connected, on_language=change_language)
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

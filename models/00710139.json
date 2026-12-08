@@ -1,0 +1,15 @@
+{
+  "fwid": "0x00710139",
+  "name": "INPHIC YC-CYBER",
+  "vendor_name": "元创.赛博",
+  "effects": [
+    {"id": 1, "name": "Apagado"},
+    {"id": 2, "name": "Parpadeo"},
+    {"id": 3, "name": "Respiración"},
+    {"id": 4, "name": "Neón"},
+    {"id": 5, "name": "Color fijo"},
+    {"id": 6, "name": "Arcoíris"},
+    {"id": 7, "name": "Carrera de luces"},
+    {"id": 8, "name": "Estrellas"}
+  ]
+}

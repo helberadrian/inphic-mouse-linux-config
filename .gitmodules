@@ -1,0 +1,3 @@
+[submodule "open-inphic-driver"]
+	path = open-inphic-driver
+	url = https://github.com/BruceZhang1993/open-inphic-driver.git

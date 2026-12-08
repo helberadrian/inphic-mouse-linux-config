@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Run the configuration tests.
+
+With no arguments, the window is tested against a simulated mouse.
+With --hardware, the real mouse is read and its current configuration is saved again.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+
+
+def main() -> int:
+    if not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY"):
+        print("These tests open a window, so a graphical session is required.")
+        return 1
+    if "--hardware" in sys.argv:
+        os.environ["INPHIC_HARDWARE"] = "1"
+        sys.argv.remove("--hardware")
+    suite = unittest.defaultTestLoader.discover(str(ROOT / "tests"), pattern="test_*.py")
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    if result.wasSuccessful():
+        print(f"\n{result.testsRun} tests passed.")
+        return 0
+    print(f"\n{len(result.failures)} failed and {len(result.errors)} errored.")
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
