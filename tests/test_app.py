@@ -232,6 +232,17 @@ class AppCase(unittest.TestCase):
         self.assertEqual(self.app.draft.active_slots[0], 3)
         self.assertEqual(self.app.draft.active_profile, 0)
 
+    def test_selecting_another_dpi_level_is_what_save_activates(self) -> None:
+        self.load()
+        self.app.slots.select_row(self.slot_row(3))
+        self.assertEqual(self.app.draft.active_slots[0], 3)
+        self.assertEqual(self.app.active_slot.get_active_id(), "3")
+        self.assertTrue(self.app.dirty)
+        self.app._capture()
+        mouse = FakeMouse(sample_state())
+        self.app._apply(mouse)
+        self.assertIn(("set_slot", (3, 0), {}), mouse.calls)
+
     def test_disabling_a_dpi_slot_updates_the_active_choice(self) -> None:
         self.load()
         self.app.slots.select_row(self.slot_row(1))
