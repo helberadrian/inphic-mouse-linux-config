@@ -153,3 +153,45 @@ python3 run-tests
 ```
 
 `run-tests --hardware` reads the connected mouse and writes that same configuration back. It needs a display.
+
+## Development and branches
+
+Day-to-day work lands on **`develop`**. **`main`** is the stable branch installers and `raw.githubusercontent.com` links use (for example the curl command in [Install](#install)). Release work merges **`develop` → `main`** through a pull request on GitHub, not by pushing straight to `main`.
+
+| Branch | Role |
+| --- | --- |
+| `develop` | Integration branch for changes under test |
+| `main` | Stable branch; matches what end users install from this repo |
+
+### Maintainer workflow
+
+```bash
+git clone --recurse-submodules https://github.com/helberadrian/inphic-mouse-linux-config.git
+cd inphic-mouse-linux-config
+git checkout develop
+git pull origin develop
+# edit, commit
+git push origin develop
+```
+
+When `develop` is ready to ship, open a pull request from `develop` into `main`, review the diff, approve it, and merge. Do not enable **auto-merge** on that pull request; merge manually after review.
+
+With [GitHub CLI](https://cli.github.com/) already authenticated:
+
+```bash
+gh pr create --base main --head develop --title "Release: …" --body "…"
+```
+
+### Contributions from others
+
+Fork the repository, create a branch from **`develop`**, push your branch, and open a pull request **into `develop`**. External contributors cannot merge their own pull requests; a maintainer reviews and merges.
+
+Pull requests targeting **`main`** require **at least one approving review** before GitHub allows a merge. Pushes to `main` are blocked by branch protection except for repository administrators who choose to bypass it in an emergency.
+
+### Tests before you push
+
+```bash
+python3 run-tests
+```
+
+Use `run-tests --hardware` only when a supported mouse is connected over 2.4G or USB and a display is available.
