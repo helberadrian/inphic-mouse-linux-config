@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+root=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
+if ! python3 -c 'import gi; gi.require_version("Gtk", "3.0"); from gi.repository import Gtk' >/dev/null 2>&1; then
+    echo "GTK for Python is not installed." >&2
+    echo "Install it with:" >&2
+    echo "  curl -fsSL https://raw.githubusercontent.com/helberadrian/inphic-mouse-linux-config/main/install.sh | bash" >&2
+    exit 1
+fi
+exec python3 "$root/configure-mouse" "$@"

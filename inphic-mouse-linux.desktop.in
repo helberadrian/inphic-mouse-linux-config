@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=INPHIC Mouse Linux Config
+Comment=Choose the model and configure lights, DPI, profiles and sleep
+Exec=@REPO_ROOT@/inphic-mouse-linux-run
+Icon=input-mouse
+Terminal=false
+Categories=Settings;HardwareSettings;
+StartupNotify=true

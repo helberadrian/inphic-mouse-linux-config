@@ -145,8 +145,11 @@ To run from a checkout instead of an install:
 ```bash
 git clone --recurse-submodules https://github.com/helberadrian/inphic-mouse-linux-config.git
 cd inphic-mouse-linux-config
+./packaging/bind-dev-desktop.sh   # once per clone: double-click launcher in the project folder
 python3 configure-mouse
 ```
+
+Cinnamon and Nemo require an absolute `Exec=` path in a `.desktop` file that lives inside the checkout. `bind-dev-desktop.sh` writes `inphic-mouse-linux.desktop` from `inphic-mouse-linux.desktop.in` and marks it as trusted. `./install.sh` runs the same step automatically.
 
 ```bash
 python3 run-tests
