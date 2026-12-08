@@ -100,17 +100,35 @@ INPHIC manuals for nearby models (IN9 / A9, not a YC-CYBER-specific sheet) descr
 
 On the YC-CYBER those two indicators disagree. With two LEDs lit, the HID percent stays at 25. That split is in the mouse firmware: the LED pattern and byte 8 are not the same measurement. This app keeps the protocol percent. It does not invent a higher number to match the LEDs.
 
-## Run
+## Install
 
-Clone this repository together with the HID driver:
+One command installs Python, GTK, the application, the menu entry, and the receiver access rule. It asks for your password when a system package or the udev rule is installed.
 
 ```bash
-git clone --recurse-submodules https://github.com/helberadrian/inphic-mouse-linux-config.git
-cd inphic-mouse-linux-config
-python3 configure-mouse
+curl -fsSL https://raw.githubusercontent.com/helberadrian/inphic-mouse-linux-config/main/install.sh | bash
 ```
 
-Install the access rule as `/etc/udev/rules.d/71-inphic-plugdev.rules`, reload udev, and replug the receiver. The two-line split is required. `udev` only applies `IMPORT` to later rules, and a parent match such as `ATTRS{idVendor}` must stay on the same parent device. Putting the interface number in the same rule as the import does not match.
+Then replug the receiver. On Debian, Ubuntu, and Linux Mint, log out and back in if the script added you to the `plugdev` group. The menu entry is **INPHIC Mouse Linux Config**. From a terminal:
+
+```bash
+~/.local/bin/inphic-mouse-linux-config
+```
+
+`./install.sh --system` installs the same files under `/usr` instead of your home directory.
+
+### Packages
+
+From a clone that includes the `open-inphic-driver` submodule:
+
+```bash
+packaging/build-deb.sh       # dist/*.deb   Debian, Ubuntu, Linux Mint
+packaging/build-rpm.sh       # dist/*.rpm   Fedora and other RPM systems
+packaging/build-appimage.sh  # dist/*.AppImage
+```
+
+The `.deb` and `.rpm` depend on the distribution's Python and GTK packages, so the mouse stack stays the one the system updates. The AppImage carries this application and still uses that system Python and GTK. Install those once with the curl command above, then the AppImage runs on its own.
+
+The udev rule is `packaging/71-inphic-plugdev.rules`. The two-line split is required. `udev` only applies `IMPORT` to later rules, and a parent match such as `ATTRS{idVendor}` must stay on the same parent device. Putting the interface number in the same rule as the import does not match.
 
 ```
 SUBSYSTEM=="hidraw", ATTRS{idVendor}=="32c2", ATTRS{idProduct}=="0027", IMPORT{builtin}="usb_id"
@@ -121,6 +139,14 @@ SUBSYSTEM=="hidraw", ATTRS{idVendor}=="32c2", ATTRS{idProduct}=="001b", GROUP="p
 ```
 
 `32c2:0027` is the HS6219 receiver, `32c2:0024` is the wired mouse, and `32c2:001b` is the bootloader. Only interface 02 of the first two is the configuration channel (HID usage page `0xFF0F`, usage `0x01`, report id `0x0E`). The pointer interfaces stay restricted. On Debian, Ubuntu, and Linux Mint the user also needs to be in `plugdev`.
+
+To run from a checkout instead of an install:
+
+```bash
+git clone --recurse-submodules https://github.com/helberadrian/inphic-mouse-linux-config.git
+cd inphic-mouse-linux-config
+python3 configure-mouse
+```
 
 ```bash
 python3 run-tests
